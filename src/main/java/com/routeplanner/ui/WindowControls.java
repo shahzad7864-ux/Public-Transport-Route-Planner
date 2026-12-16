@@ -152,7 +152,9 @@ final class WindowControls {
             float t=Ocean.motion(this) ? Math.min(1,(System.nanoTime()-changed)/150000000f) : 1;
             hover=from+(target-from)*t*t*(3-2*t);
             String action=getToolTipText();
-            Color color="Close".equals(action) ? new Color(0xDC3545) : Ocean.BLUE;
+            var theme=DashboardTheme.of(this);
+            Color color="Close".equals(action) ? DashboardTheme.ERROR
+                    : "Minimize".equals(action) ? theme.left() : theme.right();
             g.setColor(new Color(color.getRed(),color.getGreen(),color.getBlue(),(int)(210*hover)));
             g.fillRoundRect(0,0,getWidth(),getHeight(),10,10);
             g.setColor(Color.WHITE);

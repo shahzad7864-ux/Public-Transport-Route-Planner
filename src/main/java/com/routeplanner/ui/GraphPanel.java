@@ -5,6 +5,7 @@ import com.routeplanner.Stop;
 import com.routeplanner.TransportGraph;
 
 import javax.swing.JPanel;
+import static com.routeplanner.ui.DashboardTheme.*;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -29,10 +30,9 @@ import java.util.Set;
 public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
 
     private static final int CANVAS_PADDING = 72;
-    private static final int NODE_RADIUS = 33;
+    private static final int NODE_RADIUS = 38;
 
     private static final Color BACKGROUND_COLOR = new Color(7,20,38);
-    private static final Color GRID_BORDER_COLOR = new Color(30,64,87);
     private static final Color EDGE_COLOR = new Color(100, 116, 139);
     private static final Color DIMMED_EDGE_COLOR = new Color(57,81,104);
     private static final Color ONE_WAY_EDGE_COLOR = new Color(14, 116, 144);
@@ -41,7 +41,6 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
     private static final Color SHARED_ROUTE_COLOR = new Color(124, 58, 237);
     private static final Color DFS_NODE_FILL = new Color(47,43,88);
     private static final Color DFS_NODE_BORDER = new Color(129,140,248);
-    private static final Color ACTIVE_PULSE_COLOR = new Color(245, 158, 11);
 
     private static final Color BADGE_FILL_COLOR = new Color(18,43,66);
     private static final Color BADGE_BORDER_COLOR = new Color(57,81,104);
@@ -54,7 +53,7 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
     private static final Color NODE_NAME_COLOR = new Color(236,244,250);
     private static final Color LEGEND_TEXT_COLOR = new Color(151,178,198);
 
-    private static final Font NODE_ID_FONT = new Font("Segoe UI", Font.BOLD, 23);
+    private static final Font NODE_ID_FONT = new Font("Segoe UI", Font.BOLD, 26);
     private static final Font NODE_NAME_FONT = new Font("Segoe UI", Font.BOLD, 14);
     private static final Font EDGE_LABEL_FONT = new Font("Segoe UI", Font.BOLD, 11);
     private static final Font LEGEND_FONT = new Font("Segoe UI", Font.PLAIN, 12);
@@ -62,8 +61,35 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
 
     private final java.util.List<java.awt.Rectangle> occupied = new java.util.ArrayList<>();
     private boolean finalRoute;
+    private final RouteRibbon ribbon = new RouteRibbon();
+    private String hovered;
+    private Edge reversing;
+    private String selectedSource,selectedDestination;
+    private java.util.List<Edge> allEdges;
+    private final Map<String,Edge> edgeLookup=new HashMap<>();
+    private final Map<String,java.awt.Rectangle> labels=new HashMap<>();
+    private int layoutWidth=-1,layoutHeight;
+    private double layoutZoom,hoverDelta;
+    private long lastPaint;
+    void endpoints(Stop source,Stop destination) {
+        selectedSource=source==null ? null : source.getId();
+        selectedDestination=destination==null ? null : destination.getId();
+        repaint();
+    }
+    private Map<String,Point> lastPositions = Map.of();
+    void route(java.util.List<Edge> edges) { ribbon.set(edges); repaint(); }
+    @Override public String getToolTipText(java.awt.event.MouseEvent event) {
+        for (Stop stop:graph.getStops()) {
+            Point p=lastPositions.get(stop.getId());
+            if (p!=null && p.distance(event.getPoint())<=NODE_RADIUS)
+                return stop.getName()+" ("+stop.getId()+")   ·   "+graph.getOutgoingEdges(stop.getId()).size()+" outgoing connections";
+        }
+        return null;
+    }
     void finalRoute(boolean value) {
         finalRoute=value;
+        reversing=null;
+        if (!value) ribbon.set(java.util.List.of());
         pending=Set.of();
         exploringEdge=null;
         repaint();
@@ -78,9 +104,29 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
     private Set<String> pending = Set.of();
     private String exploringEdge;
     private long stepStarted;
+    private Set<String> wave=Set.of();
     private java.util.Set<String> settled = Set.of();
     void showStep(java.util.List<com.routeplanner.RoutePlanner.Step> steps,int index) {
         var step = steps.get(index);
+        if (step.action().startsWith("Visit level ") || step.action().startsWith("Discover level ")) {
+            String level=step.action().substring(step.action().lastIndexOf(' ')+1);
+            Set<String> visibleLevel=new HashSet<>();
+            for (int i=0;i<=index;i++) {
+                var event=steps.get(i);
+                if (event.action().endsWith(" level "+level)) visibleLevel.add(event.current());
+            }
+            wave=visibleLevel;
+        } else wave=Set.of();
+        reversing=null;
+        if (step.action().equals("Backtrack")) {
+            for (int i=index-1;i>=0;i--) {
+                var visited=steps.get(i);
+                if (visited.action().equals("Visit") && visited.current().equals(step.current())) {
+                    reversing=visited.edge();
+                    break;
+                }
+            }
+        }
         pending = new HashSet<>(step.pending());
         exploringEdge = step.edge()==null ? null : GraphHighlight.edgeKey(step.edge().getSourceId(),step.edge().getDestinationId());
         stepStarted = System.nanoTime();
@@ -91,7 +137,6 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
     private Point pointer;
     private final Map<String,Double> hoverSizes = new HashMap<>();
     private final javax.swing.Timer ambient = new javax.swing.Timer(40, event -> repaint());
-    private final java.awt.image.BufferedImage[] orbs = new java.awt.image.BufferedImage[3];
 
     private boolean fit;
     public void fit() { fit = true; zoom = 1; revalidate(); repaint(); }
@@ -118,27 +163,21 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
     public void setAlternate(boolean value) { alternate = value; repaint(); }
     public void setMotion(boolean value) {
         motion = value;
-        if (value && isShowing()) ambient.start(); else ambient.stop();
+        if (value && isShowing() && !dashboardAnimated()) ambient.start(); else ambient.stop();
         repaint();
     }
-    @Override public void addNotify() { super.addNotify(); if (motion) ambient.start(); }
+    @Override public void addNotify() { super.addNotify(); if (motion && !dashboardAnimated()) ambient.start(); }
+    private boolean dashboardAnimated() {
+        return javax.swing.SwingUtilities.getAncestorOfClass(DashboardBackdrop.class,this)!=null;
+    }
     @Override public void removeNotify() { ambient.stop(); super.removeNotify(); }
 
     public GraphPanel(TransportGraph graph) {
-        this.graph = Objects.requireNonNull(graph, "graph must not be null");
+        setGraph(graph);
         setPreferredSize(new Dimension(860, 480));
         setBackground(BACKGROUND_COLOR);
         setOpaque(true);
-        Color[] colors = {Ocean.BLUE, Ocean.GREEN, Ocean.CYAN};
-        for (int i = 0; i < colors.length; i++) {
-            orbs[i] = new java.awt.image.BufferedImage(256,256,java.awt.image.BufferedImage.TYPE_INT_ARGB);
-            Graphics2D glow = orbs[i].createGraphics();
-            Color c = colors[i];
-            glow.setPaint(new java.awt.RadialGradientPaint(128,128,128,new float[]{0,1},
-                    new Color[]{new Color(c.getRed(),c.getGreen(),c.getBlue(),52),new Color(c.getRed(),c.getGreen(),c.getBlue(),0)}));
-            glow.fillRect(0,0,256,256);
-            glow.dispose();
-        }
+        setToolTipText("");
         addMouseMotionListener(new java.awt.event.MouseMotionAdapter() {
             public void mouseMoved(java.awt.event.MouseEvent event) { pointer = event.getPoint(); repaint(); }
         });
@@ -154,6 +193,13 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
     public void setGraph(TransportGraph graph) {
         this.graph = Objects.requireNonNull(graph, "graph must not be null");
         this.highlight = GraphHighlight.none();
+        allEdges=graph.getAllEdges();
+        edgeLookup.clear();
+        for (Edge edge:allEdges)
+            edgeLookup.put(GraphHighlight.edgeKey(edge.getSourceId(),edge.getDestinationId()),edge);
+        layoutWidth=-1;
+        hoverSizes.clear();
+        finalRoute(false);
         repaint();
     }
 
@@ -177,17 +223,34 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
 
             drawCanvasFrame(g2);
 
-            Map<String, Point> positions = StopLayout.computePositions(
-                    graph.getStops(), getWidth(), getHeight(), CANVAS_PADDING);
-
-            for (Point point : positions.values()) {
-                point.setLocation(getWidth()/2.0 + (point.x-getWidth()/2.0)*Math.min(1,zoom),
-                        getHeight()/2.0 + (point.y-getHeight()/2.0)*Math.min(1,zoom));
+            if (layoutWidth!=getWidth() || layoutHeight!=getHeight() || layoutZoom!=zoom) {
+                layoutWidth=getWidth();
+                layoutHeight=getHeight();
+                layoutZoom=zoom;
+                lastPositions=StopLayout.computePositions(graph.getStops(),layoutWidth,layoutHeight,CANVAS_PADDING);
+                for (Point point:lastPositions.values())
+                    point.setLocation(layoutWidth/2.0+(point.x-layoutWidth/2.0)*Math.min(1,zoom),
+                            layoutHeight/2.0+(point.y-layoutHeight/2.0)*Math.min(1,zoom));
             }
+            Map<String,Point> positions=lastPositions;
+            long now=System.nanoTime();
+            hoverDelta=Math.min(1,(now-lastPaint)/180000000.0)*NODE_RADIUS*.08;
+            lastPaint=now;
+            hovered=null;
+            if (pointer!=null) for (var entry:positions.entrySet())
+                if (entry.getValue().distance(pointer)<=NODE_RADIUS) hovered=entry.getKey();
             occupied.clear();
             for (Point point : positions.values())
                 occupied.add(new java.awt.Rectangle(point.x-NODE_RADIUS-4,point.y-NODE_RADIUS-4,
                         2*NODE_RADIUS+8,2*NODE_RADIUS+8));
+            labels.clear();
+            FontMetrics labelFont=g2.getFontMetrics(NODE_NAME_FONT);
+            for (Stop stop:graph.getStops()) {
+                Point p=positions.get(stop.getId());
+                int width=labelFont.stringWidth(stationName(stop))+10;
+                labels.put(stop.getId(),place(new java.awt.Rectangle(p.x-width/2,
+                        p.y+NODE_RADIUS+5,width,labelFont.getHeight())));
+            }
             drawEdges(g2, positions);
             drawStops(g2, positions);
             drawLegend(g2);
@@ -197,35 +260,23 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
     }
 
     private void drawCanvasFrame(Graphics2D g2) {
-        g2.setPaint(new java.awt.GradientPaint(0,0,alternate ? Ocean.SURFACE : Ocean.DEEP,getWidth(),getHeight(),Ocean.NAVY));
-        g2.fillRect(0, 0, getWidth(), getHeight());
-
-        double phase = motion ? System.nanoTime()/1e9 * 2*Math.PI/21 : 0;
-        for (int i=0; i<3; i++) {
-            double cx = new double[]{.12,.90,.50}[i] + .035*Math.sin(phase+i);
-            double cy = new double[]{.10,.94,.48}[i] + .045*Math.cos(phase+i);
-            g2.drawImage(orbs[i],(int)((cx-.4)*getWidth()),(int)((cy-.6)*getHeight()),
-                    (int)(.8*getWidth()),(int)(1.2*getHeight()),null);
-        }
-        g2.setColor(new Color(177,213,240,22));
+        var theme=alternate ? LAGOON : of(this);
+        theme.atmosphere(g2,getWidth(),getHeight(),motion);
+        g2.setColor(alpha(SECONDARY_TEXT,23));
         for (int x=14;x<getWidth();x+=22)
             for (int y=14;y<getHeight();y+=22) g2.fillOval(x,y,2,2);
-        g2.setColor(GRID_BORDER_COLOR);
+        g2.setPaint(theme.border(getWidth(),90));
         g2.setStroke(new BasicStroke(1.0f));
         g2.drawRoundRect(12, 12, Math.max(0, getWidth() - 25), Math.max(0, getHeight() - 25), 14, 14);
     }
 
     private void drawEdges(Graphics2D g2, Map<String, Point> positions) {
-        Map<String, Edge> edgeLookup = new HashMap<>();
-        for (Edge edge : graph.getAllEdges()) {
-            edgeLookup.put(GraphHighlight.edgeKey(edge.getSourceId(), edge.getDestinationId()), edge);
-        }
 
         boolean hasActiveHighlight = highlight.getKind() != GraphHighlight.HighlightKind.NONE;
         Set<String> drawnUndirectedPairs = new HashSet<>();
 
         // First pass: non-highlighted edges so highlighted routes render cleanly on top
-        for (Edge edge : graph.getAllEdges()) {
+        for (Edge edge : allEdges) {
             String src = edge.getSourceId();
             String dst = edge.getDestinationId();
             Point p1 = positions.get(src);
@@ -251,21 +302,21 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
                 if (!drawnUndirectedPairs.add(canonicalPair)) {
                     continue;
                 }
-                Color baseColor = hasActiveHighlight ? DIMMED_EDGE_COLOR : EDGE_COLOR;
+                Color baseColor = src.equals(hovered) || dst.equals(hovered) ? of(this).left() : hasActiveHighlight ? DIMMED_EDGE_COLOR : EDGE_COLOR;
                 drawUndirectedEdge(g2, p1, p2, edge.getTravelMinutes() + " min", baseColor, 2.0f, !hasActiveHighlight);
             } else {
                 boolean hasAsymmetricReverse = reverseEdge != null;
-                Color baseColor = hasActiveHighlight ? DIMMED_EDGE_COLOR : ONE_WAY_EDGE_COLOR;
+                Color baseColor = src.equals(hovered) || dst.equals(hovered) ? of(this).left() : hasActiveHighlight ? DIMMED_EDGE_COLOR : ONE_WAY_EDGE_COLOR;
                 drawDirectedEdge(g2, p1, p2, edge.getTravelMinutes() + " min",
                         hasAsymmetricReverse, baseColor, 2.0f, !hasActiveHighlight);
             }
         }
 
         // Second pass: highlighted directed edges on top
-        for (Edge edge : graph.getAllEdges()) {
+        for (Edge edge : allEdges) {
             String src = edge.getSourceId();
             String dst = edge.getDestinationId();
-            if (!isEdgeHighlighted(src, dst)) {
+            if (!isEdgeHighlighted(src, dst) || finalRoute && ribbon.contains(src,dst)) {
                 continue;
             }
             Point p1 = positions.get(src);
@@ -290,9 +341,27 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
             }
             drawDirectedEdge(g2, p1, p2, edge.getTravelMinutes() + " min", curvedOffset, routeColor, 3.8f, true);
         }
+        if (reversing!=null && motion) {
+            Point a=positions.get(reversing.getSourceId()), b=positions.get(reversing.getDestinationId());
+            double t=Math.max(0,1-(System.nanoTime()-stepStarted)/500000000.0);
+            g2.setColor(VIOLET);
+            g2.setStroke(new BasicStroke(4));
+            g2.drawLine(a.x,a.y,a.x+(int)((b.x-a.x)*t),a.y+(int)((b.y-a.y)*t));
+        }
+        if (finalRoute) for (var section:ribbon.layout(positions,NODE_RADIUS,of(this))) {
+            boolean complete=ribbon.paint(g2,section,motion);
+            double dx=section.ux()*section.length(), dy=section.uy()*section.length();
+            if (complete) {
+                g2.setPaint(section.gradient());
+                drawArrowHead(g2,section.x()+dx,section.y()+dy,section.ux(),section.uy());
+            }
+            drawWeightBadge(g2,(int)(section.x()+dx/2),(int)(section.y()+dy/2),
+                    section.edge().getTravelMinutes()+" min",section.badge());
+        }
     }
 
     private boolean isEdgeHighlighted(String src, String dst) {
+        if (finalRoute && ribbon.contains(src,dst)) return true;
         String key = GraphHighlight.edgeKey(src, dst);
         return highlight.getPrimaryEdgeKeys().contains(key)
                 || highlight.getSecondaryEdgeKeys().contains(key);
@@ -316,7 +385,7 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
         if (finalRoute) return Ocean.GREEN;
         return switch (highlight.getKind()) {
             case DFS_REACHABILITY -> DFS_NODE_BORDER;
-            case BFS_ROUTE -> BFS_COLOR;
+            case BFS_ROUTE -> of(this).left();
             case DIJKSTRA_ROUTE -> DIJKSTRA_COLOR;
             case COMPARISON -> {
                 boolean inPrimary = highlight.getPrimaryEdgeKeys().contains(key);
@@ -449,11 +518,11 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
         g2.setColor(BADGE_FILL_COLOR);
         g2.fillRoundRect(x, y, boxWidth, boxHeight, 8, 8);
 
-        g2.setColor(BADGE_BORDER_COLOR);
+        g2.setColor(textColor==BADGE_TEXT_COLOR ? BADGE_BORDER_COLOR : alpha(textColor,165));
         g2.setStroke(new BasicStroke(1.0f));
         g2.drawRoundRect(x, y, boxWidth, boxHeight, 8, 8);
 
-        g2.setColor(textColor);
+        g2.setColor(TEXT);
         g2.drawString(text, x + 6, y + boxHeight - 5);
     }
 
@@ -485,16 +554,25 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
 
             String id = stop.getId();
             boolean isHighlighted = highlight.getHighlightedStopIds().contains(id);
-            boolean isSource = id.equals(highlight.getSourceStopId());
-            boolean isDestination = id.equals(highlight.getDestinationStopId());
+            boolean isSource = id.equals(hasActiveHighlight ? highlight.getSourceStopId() : selectedSource);
+            boolean isDestination = id.equals(hasActiveHighlight ? highlight.getDestinationStopId() : selectedDestination);
             boolean isActiveStep = id.equals(highlight.getActiveStopId());
 
             int x = center.x - NODE_RADIUS;
             int y = center.y - NODE_RADIUS;
             int diameter = NODE_RADIUS * 2;
 
-            if (isActiveStep) {
-                g2.setColor(ACTIVE_PULSE_COLOR);
+            if (!finalRoute && hasActiveHighlight && highlight.getKind()==GraphHighlight.HighlightKind.BFS_ROUTE
+                    && wave.contains(id) && motion) {
+                double t=Math.min(1,(System.nanoTime()-stepStarted)/550000000.0);
+                int r=(int)(t*18);
+                g2.setColor(alpha(of(this).left(),(int)(110*(1-t))));
+                g2.setStroke(new BasicStroke(2));
+                g2.drawOval(x-r,y-r,diameter+2*r,diameter+2*r);
+            }
+
+            if (isActiveStep && !finalRoute) {
+                g2.setPaint(new java.awt.GradientPaint(x,y,of(this).left(),x+diameter,y+diameter,of(this).right()));
                 g2.setStroke(new BasicStroke(3.0f));
                 int ripple = motion ? 4 + (int)(3 * (1 + Math.sin(System.nanoTime()/2.0e8))) : 5;
                 g2.drawOval(x-ripple,y-ripple,diameter+2*ripple,diameter+2*ripple);
@@ -512,37 +590,47 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
                 } else if (highlight.getKind() == GraphHighlight.HighlightKind.DFS_REACHABILITY && isHighlighted) {
                     fillColor = DFS_NODE_FILL;
                     borderColor = DFS_NODE_BORDER;
-                    idColor = new Color(233,232,255);
+                    idColor = TEXT;
                 } else if (highlight.getKind() == GraphHighlight.HighlightKind.DIJKSTRA_ROUTE) {
-                    fillColor = new Color(15,72,65);
+                    fillColor = DEEP_EMERALD;
                     borderColor = DIJKSTRA_COLOR;
-                    idColor = new Color(212,255,239);
+                    idColor = PALE_MINT;
                 } else if (highlight.getKind() == GraphHighlight.HighlightKind.BFS_ROUTE) {
-                    fillColor = new Color(25,55,103);
+                    fillColor = of(this).surface();
                     borderColor = BFS_COLOR;
-                    idColor = new Color(224,242,255);
+                    idColor = TEXT;
                 }
             }
 
-            double target = pointer != null && pointer.distance(center) < NODE_RADIUS ? 4 : 0;
+            var theme=of(this);
+            if (finalRoute && isHighlighted) borderColor=theme.right();
+            if (isSource || isDestination) {
+                for (int i=0;i<2;i++) {
+                    double phase=motion ? (System.nanoTime()/1.8e9+i*.5)%1 : .25+i*.48;
+                    int r=3+(int)(phase*13);
+                    g2.setColor(alpha(borderColor,(int)(94*(1-phase))));
+                    g2.setStroke(new BasicStroke(1.5f));
+                    g2.drawOval(x-r,y-r,diameter+2*r,diameter+2*r);
+                }
+            }
+            double target = id.equals(hovered) ? NODE_RADIUS*.08 : 0;
             double previous = hoverSizes.getOrDefault(id,0.0);
-            double size = motion ? previous+(target-previous)*.45 : target;
+            double size = motion ? previous+Math.max(-hoverDelta,Math.min(hoverDelta,target-previous)) : target;
             hoverSizes.put(id,size);
             int growth = (int)Math.round(size);
             x-=growth;
             y-=growth;
             diameter+=2*growth;
-            g2.setColor(new Color(0,0,0,55));
+            GlowRenderer.halo(g2,center.x,center.y,diameter/2,borderColor,
+                    isSource || isDestination || id.equals(hovered) ? .52f : .24f);
+            g2.setColor(alpha(GRAPHITE,55));
             g2.fillOval(x+1,y+4,diameter,diameter);
-            g2.setPaint(new java.awt.GradientPaint(x,y,fillColor.brighter(),x+diameter,y+diameter,fillColor.darker()));
+            g2.setPaint(new java.awt.GradientPaint(x,y,mix(fillColor,borderColor,.22),x+diameter,y+diameter,fillColor.darker()));
             g2.fillOval(x, y, diameter, diameter);
 
-            if (finalRoute && isHighlighted) {
-                g2.setColor(new Color(52,211,153,45));
-                g2.setStroke(new BasicStroke(9));
-                g2.drawOval(x,y,diameter,diameter);
-                borderColor=Ocean.GREEN;
-            }
+            g2.setColor(alpha(borderColor,id.equals(hovered) ? 74 : 32));
+            g2.setStroke(new BasicStroke(8));
+            g2.drawOval(x,y,diameter,diameter);
             g2.setColor(borderColor);
             g2.setStroke(new BasicStroke(isHighlighted || isSource || isDestination ? 3.0f : 2.2f));
             g2.drawOval(x, y, diameter, diameter);
@@ -559,33 +647,38 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
                         highlight.getKind()==GraphHighlight.HighlightKind.DFS_REACHABILITY ? "STACK" : "QUEUE",Ocean.SURFACE);
             }
             if (isSource && isDestination) {
-                drawRoleTag(g2, center.x, y - 8, "START / END", new Color(225,237,247));
+                drawRoleTag(g2, center.x, y - 8, "START / END", DEEP_BLUE);
             } else if (isSource) {
-                drawRoleTag(g2, center.x, y - 8, "START", new Color(22, 101, 52));
+                drawRoleTag(g2, center.x, y - 8, "START", DEEP_BLUE);
             } else if (isDestination) {
-                drawRoleTag(g2, center.x, y - 8, "END", new Color(180, 83, 9));
+                drawRoleTag(g2, center.x, y - 8, "END", DEEP_EMERALD);
             }
 
             g2.setFont(NODE_NAME_FONT);
             FontMetrics nameMetrics = g2.getFontMetrics();
-            String name = stop.getName() + (distances.containsKey(id) ? "  " + distances.get(id) + " min" + (settled.contains(id) ? " (settled)" : " (tentative)") : "");
-            int nameWidth = nameMetrics.stringWidth(name);
-            int labelX = center.x - nameWidth / 2;
-            int labelY = center.y + NODE_RADIUS + 18;
-
-            var area = place(new java.awt.Rectangle(labelX-5,labelY-nameMetrics.getAscent(),
-                    nameWidth+10,nameMetrics.getHeight()));
-            labelX=area.x+5;
-            labelY=area.y+nameMetrics.getAscent();
-            g2.setColor(new Color(12,32,54,225));
+            String name=stationName(stop);
+            int nameWidth=nameMetrics.stringWidth(name);
+            var area=labels.get(id);
+            int labelX=area.x+5;
+            int labelY=area.y+nameMetrics.getAscent();
+            g2.setStroke(new BasicStroke(1));
+            g2.setColor(alpha(INPUT,226));
             g2.fillRoundRect(labelX - 5, labelY - nameMetrics.getAscent(),
                     nameWidth + 10, nameMetrics.getHeight(), 6, 6);
 
+            g2.setColor(alpha(borderColor,72));
+            g2.drawRoundRect(area.x,area.y,area.width,area.height,6,6);
             g2.setColor(hasActiveHighlight && !isHighlighted && !isSource && !isDestination
                     ? DIMMED_NODE_BORDER
                     : NODE_NAME_COLOR);
             g2.drawString(name, labelX, labelY);
         }
+    }
+
+    private String stationName(Stop stop) {
+        String id=stop.getId();
+        if (!distances.containsKey(id)) return stop.getName();
+        return stop.getName()+"  "+distances.get(id)+" min"+(settled.contains(id) ? " (settled)" : " (tentative)");
     }
 
     private void drawRoleTag(Graphics2D g2, int centerX, int bottomY, String text, Color bgColor) {
@@ -606,16 +699,18 @@ public final class GraphPanel extends JPanel implements javax.swing.Scrollable {
         g2.setFont(LEGEND_FONT);
         g2.setColor(LEGEND_TEXT_COLOR);
         String summary = switch (highlight.getKind()) {
-            case BFS_ROUTE -> "Highlighted (Blue): Fewest-links route (BFS)  |  Waiting time excluded";
+            case BFS_ROUTE -> "Highlighted: Fewest-links route (BFS)  |  Waiting time excluded";
             case DIJKSTRA_ROUTE -> "Highlighted (Green): Minimum-time route (Dijkstra)  |  Waiting time excluded";
             case DFS_REACHABILITY -> "Highlighted (Indigo): Stops reachable from start (DFS)";
-            case COMPARISON -> "Comparison — Blue: BFS (Fewest Links)  |  Green: Dijkstra (Min Time)  |  Purple: Shared";
+            case COMPARISON -> "Comparison — BFS (Fewest Links)  |  Dijkstra (Min Time)  |  Violet: Shared";
             case NONE -> String.format(
                     "Stops: %d  |  Directed edges: %d  |  Edge labels show static travel time (waiting excluded)",
                     graph.getStopCount(),
                     graph.getDirectedEdgeCount());
         };
-        if (finalRoute) summary = "Selected route   /   Arrows show direction of travel";
+        if (finalRoute && highlight.getKind()==GraphHighlight.HighlightKind.DFS_REACHABILITY)
+            summary="DFS discovery path   /   Arrows show traversal direction";
+        else if (finalRoute) summary = "Selected route   /   Arrows show direction of travel";
         g2.drawString(summary, 26, getHeight() - 22);
     }
 }

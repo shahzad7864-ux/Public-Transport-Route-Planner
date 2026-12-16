@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutionException;
 
 public final class GuiMain {
     private final JFrame frame = new JFrame("Public Transport Route Planner");
+    private final DashboardBackdrop root = new DashboardBackdrop();
     private final GraphPanel canvas;
     private final ResultPanel insights = new ResultPanel();
     private final JLabel status = Ocean.label("Ready", 14, false);
@@ -37,13 +38,14 @@ public final class GuiMain {
         graph = initial;
         canvas = new GraphPanel(graph);
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        JPanel root = new JPanel(new BorderLayout(12,12));
+        frame.getRootPane().putClientProperty("theme",DashboardTheme.saved());
         root.setBackground(Ocean.DEEP);
         root.setBorder(BorderFactory.createEmptyBorder(0,0,10,0));
         frame.setContentPane(root);
         controls = new ControlPanel(graph, () -> query(false,false), () -> query(true,false),
                 () -> query(false,true), this::reset, this::edit, () -> load(SampleNetwork.createDefaultGraph()));
         JPanel north = transparent(new BorderLayout(0,8));
+        controls.onEndpointChange(() -> canvas.endpoints(controls.getSelectedSource(),controls.getSelectedDestination()));
         north.add(header(),BorderLayout.NORTH);
         JPanel inset = transparent(new BorderLayout());
         inset.setBorder(BorderFactory.createEmptyBorder(0,16,0,16));
@@ -73,7 +75,7 @@ public final class GuiMain {
         button(player,"Previous","Previous step",() -> manual(-1));
         button(player,"Next","Next step",() -> manual(1));
         button(player,"Restart","Restart playback",() -> { if (run != null) { playback.stop(); index=-1; play(); } });
-        JComboBox<String> speed = new JComboBox<>(new String[]{"0.5x","1x","1.5x","2x","4x"});
+        JComboBox<String> speed = new StationCombo<>(new String[]{"0.5x","1x","1.5x","2x","4x"});
         speed.setSelectedIndex(1);
         speed.getAccessibleContext().setAccessibleName("Playback speed");
         speed.addActionListener(e -> playback.setDelay(new int[]{1100,550,367,275,138}[speed.getSelectedIndex()]));
@@ -81,7 +83,15 @@ public final class GuiMain {
         map.add(player,BorderLayout.SOUTH);
         map.setMinimumSize(new Dimension(250,160));
         JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,map,insights);
-        split.setBackground(Ocean.DEEP);
+        split.setOpaque(false);
+        split.setUI(new javax.swing.plaf.basic.BasicSplitPaneUI() {
+            public javax.swing.plaf.basic.BasicSplitPaneDivider createDefaultDivider() {
+                return new javax.swing.plaf.basic.BasicSplitPaneDivider(this) {
+                    public void paint(Graphics g) { }
+                };
+            }
+        });
+        Ocean.styleScroll(viewport);
         split.setResizeWeight(.74);
         split.setDividerSize(6);
         split.setBorder(null);
@@ -96,10 +106,11 @@ public final class GuiMain {
         frame.setMinimumSize(new Dimension(Math.min(920,screen.width),Math.min(540,screen.height)));
         frame.setSize(Math.min(1300,screen.width),Math.min(810,screen.height));
         frame.setLocationRelativeTo(null);
-        split.setDividerLocation((int)(frame.getWidth()*.72));
+        split.setDividerLocation((int)((frame.getWidth()-38)*.74));
         frame.addWindowListener(new java.awt.event.WindowAdapter() {
             public void windowClosed(java.awt.event.WindowEvent e) { interrupt(); }
         });
+        frame.addWindowStateListener(e -> updateMotion());
         load(initial);
     }
 
@@ -108,28 +119,25 @@ public final class GuiMain {
         panel.setLayout(new BorderLayout());
         panel.setBorder(BorderFactory.createEmptyBorder(3,8,6,8));
         JPanel names = transparent(new GridLayout(2,1));
-        names.add(Ocean.label("Public Transport Route Planner",28,true));
-        names.add(Ocean.label("Intelligent Network & Route Visualization",14,false));
-        JLabel logo = new JLabel(new TransitIcon("Network",Ocean.CYAN,44));
+        names.add(Ocean.label("Public Transport Route Planner",32,true));
+        names.add(Ocean.label("Intelligent Network & Route Visualization",16,false));
+        JLabel logo = new JLabel(new TransitIcon("Network",Ocean.BLUE,44));
         logo.setBorder(BorderFactory.createEmptyBorder(0,0,0,14));
         panel.add(logo,BorderLayout.WEST);
         panel.add(names);
         JPanel tools = transparent(new FlowLayout(FlowLayout.RIGHT,12,12));
         tools.add(network);
-        JComboBox<String> themes = new StationCombo<>(new String[]{"Ocean Glass","Deep Lagoon"});
+        JComboBox<DashboardTheme> themes = new StationCombo<>(DashboardTheme.values());
+        themes.setSelectedItem(DashboardTheme.of(root));
         themes.getAccessibleContext().setAccessibleName("Theme");
-        themes.addActionListener(e -> {
-            boolean lagoon = themes.getSelectedIndex()==1;
-            frame.getContentPane().setBackground(lagoon ? new Color(7,33,41) : Ocean.DEEP);
-            canvas.setAlternate(lagoon);
-        });
+        themes.addActionListener(e -> root.select((DashboardTheme)themes.getSelectedItem()));
         tools.add(themes);
         JCheckBox motion = new JCheckBox("Reduced motion");
         motion.setOpaque(false);
         motion.setForeground(Ocean.TEXT);
         motion.addActionListener(e -> {
             frame.getRootPane().putClientProperty("reducedMotion",motion.isSelected());
-            canvas.setMotion(!motion.isSelected());
+            updateMotion();
         });
         JPopupMenu settings = new JPopupMenu();
         motion.setOpaque(true);
@@ -152,9 +160,23 @@ public final class GuiMain {
 
     private static void button(JPanel panel,String name,String hint,Runnable action) {
         JButton b = Ocean.button(name,false);
+        Color accent = switch(name) {
+            case "Play" -> Ocean.GREEN;
+            case "Pause","Restart" -> Ocean.BLUE;
+            case "Previous" -> DashboardTheme.VIOLET;
+            case "Next" -> DashboardTheme.MINT;
+            default -> null;
+        };
+        if (accent!=null) b.setIcon(new TransitIcon(name,accent,15));
         b.setToolTipText(hint);
         b.addActionListener(e -> action.run());
         panel.add(b);
+    }
+
+    private void updateMotion() {
+        boolean enabled=Ocean.motion(root) && (frame.getExtendedState() & Frame.ICONIFIED)==0;
+        canvas.setMotion(enabled);
+        root.setAnimated(enabled);
     }
 
     private void interrupt() {
@@ -212,9 +234,8 @@ public final class GuiMain {
                 if (worker != this || isCancelled()) return;
                 try {
                     run = get();
-                    insights.showRun(run.outcome(),run.mode(),run.steps());
                     index = run.steps().size();
-                    finish();
+                    if (!animate || compare) finish();
                     if (compare) run = null;
                     else if (animate) { index=-1; play(); }
                 } catch (ExecutionException ex) { status.setText(ex.getCause().getMessage()); }
@@ -226,13 +247,21 @@ public final class GuiMain {
 
     private void finish() {
         var out = run.outcome();
+        insights.showRun(out,run.mode(),run.steps());
         canvas.finalRoute(out.routeResult()!=null && out.routeResult().isFound() && out.secondaryRouteResult()==null);
+        if (out.routeResult()!=null && out.secondaryRouteResult()==null) canvas.route(out.routeResult().getSelectedEdges());
         canvas.setDistances(Map.of());
         if (out.secondaryRouteResult()!=null)
             canvas.setHighlight(GraphHighlight.forComparison(out.routeResult(),out.secondaryRouteResult()));
         else if (out.routeResult()!=null)
             canvas.setHighlight(GraphHighlight.forRoute(run.mode(),out.routeResult(),out.routeResult().getLinkCount()));
-        else canvas.setHighlight(GraphHighlight.forReachability(out.reachabilityResult(),run.steps().size()));
+        else {
+            canvas.setHighlight(GraphHighlight.forReachability(out.reachabilityResult(),run.steps().size()));
+            if (out.reachabilityResult().isDestinationReachable()) {
+                canvas.finalRoute(true);
+                canvas.route(DfsDiscovery.path(run.steps(),out.reachabilityResult()));
+            }
+        }
         status.setText(out.summaryBanner());
     }
 
@@ -252,6 +281,7 @@ public final class GuiMain {
         if (index == run.steps().size()) { playback.stop(); finish(); return; }
         canvas.finalRoute(false);
         var step = run.steps().get(index);
+        insights.showStep(run.mode(),step,index,run.steps().size());
         canvas.setHighlight(GraphHighlight.traversal(run.mode(),run.steps(),index,run.source(),run.destination()));
         canvas.setDistances(step.values());
         canvas.showStep(run.steps(),index);

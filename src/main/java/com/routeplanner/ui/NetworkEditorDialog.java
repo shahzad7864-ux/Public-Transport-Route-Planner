@@ -27,15 +27,18 @@ public final class NetworkEditorDialog extends JDialog {
 
     private NetworkEditorDialog(JFrame owner, TransportGraph currentGraph) {
         super(owner, "Load Custom Network", true);
+        getRootPane().putClientProperty("theme",DashboardTheme.of(owner));
         setLayout(new BorderLayout(10, 10));
+        getContentPane().setBackground(DashboardTheme.of(owner).base());
 
         JPanel presetBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
+        presetBar.setOpaque(false);
         presetBar.setBorder(BorderFactory.createEmptyBorder(4, 8, 0, 8));
-        presetBar.add(new JLabel("Presets:"));
+        presetBar.add(Ocean.label("Presets",14,true));
 
-        JButton defaultPresetBtn = new JButton("Default Sample (A–E)");
-        JButton isolatedPresetBtn = new JButton("Add Isolated Stop F");
-        JButton oneWayPresetBtn = new JButton("One-Way A -> B");
+        JButton defaultPresetBtn = Ocean.button("Default Sample (A–E)",false);
+        JButton isolatedPresetBtn = Ocean.button("Add Isolated Stop F",false);
+        JButton oneWayPresetBtn = Ocean.button("One-Way A -> B",false);
 
         stopsArea = new JTextArea(NetworkTextParser.formatStops(currentGraph), 8, 30);
         connectionsArea = new JTextArea(NetworkTextParser.formatConnections(currentGraph), 10, 34);
@@ -61,15 +64,17 @@ public final class NetworkEditorDialog extends JDialog {
         presetBar.add(oneWayPresetBtn);
 
         JPanel editorsPanel = new JPanel(new GridLayout(1, 2, 12, 0));
+        editorsPanel.setOpaque(false);
         editorsPanel.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 12));
         editorsPanel.add(wrapEditor("Stops (ID,Name)", stopsArea));
         editorsPanel.add(wrapEditor("Connections (Src,Dst,Minutes,ONE_WAY|BIDIRECTIONAL)", connectionsArea));
 
         JPanel buttonBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 10));
-        JButton cancelButton = new JButton("Cancel");
+        buttonBar.setOpaque(false);
+        JButton cancelButton = Ocean.button("Cancel",false);
         cancelButton.addActionListener(e -> dispose());
 
-        JButton loadButton = new JButton("Load Network");
+        JButton loadButton = Ocean.button("Load Network",true);
         loadButton.setFont(new Font("SansSerif", Font.BOLD, 12));
         loadButton.addActionListener(e -> {
             try {
@@ -97,10 +102,19 @@ public final class NetworkEditorDialog extends JDialog {
 
     private static JPanel wrapEditor(String title, JTextArea area) {
         JPanel panel = new JPanel(new BorderLayout(0, 6));
-        JLabel label = new JLabel(title);
+        panel.setOpaque(false);
+        area.setBackground(DashboardTheme.INPUT);
+        area.setForeground(Ocean.TEXT);
+        area.setCaretColor(Ocean.TEXT);
+        area.setSelectionColor(DashboardTheme.DEEP_BLUE.brighter());
+        area.setBorder(BorderFactory.createEmptyBorder(8,8,8,8));
+        JLabel label = Ocean.label(title,14,true);
         label.setFont(new Font("SansSerif", Font.BOLD, 12));
         panel.add(label, BorderLayout.NORTH);
-        panel.add(new JScrollPane(area), BorderLayout.CENTER);
+        JScrollPane scroll=new JScrollPane(area);
+        Ocean.styleScroll(scroll);
+        scroll.setBorder(BorderFactory.createLineBorder(Ocean.BORDER));
+        panel.add(scroll, BorderLayout.CENTER);
         return panel;
     }
 

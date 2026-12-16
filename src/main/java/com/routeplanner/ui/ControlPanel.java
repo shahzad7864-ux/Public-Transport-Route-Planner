@@ -39,7 +39,7 @@ public final class ControlPanel extends Ocean.Glass {
             Runnable onLoadNetwork,
             Runnable onRestoreSample) {
         setLayout(new BorderLayout(0, 12));
-        setBorder(BorderFactory.createEmptyBorder(16,24,16,24));
+        setBorder(BorderFactory.createEmptyBorder(22,22,22,22));
         sourceCombo = new StationCombo<>();
         destinationCombo = new StationCombo<>();
         modeCombo = new StationCombo<>(QueryMode.values());
@@ -67,7 +67,7 @@ public final class ControlPanel extends Ocean.Glass {
             destinationCombo.setSelectedItem(origin);
         });
         runButton = action("Run Query", onRun, true);
-        runButton.setPreferredSize(new java.awt.Dimension(178,56));
+        runButton.setPreferredSize(new java.awt.Dimension(168,62));
         var constraints = new java.awt.GridBagConstraints();
         constraints.gridy = 0;
         constraints.anchor = java.awt.GridBagConstraints.SOUTH;
@@ -127,12 +127,13 @@ public final class ControlPanel extends Ocean.Glass {
     private static JPanel field(String title, JComboBox<?> combo, int width) {
         JPanel panel = new JPanel(new BorderLayout(0,5));
         panel.setOpaque(false);
-        JLabel label = Ocean.label(title,15,true);
-        label.setIcon(new TransitIcon(title,title.equals("From") ? Ocean.GREEN : Ocean.CYAN,17));
+        JLabel label = Ocean.label(title,17,true);
+        label.setIcon(new TransitIcon(title,title.equals("From") ? Ocean.BLUE : Ocean.GREEN,17));
         label.setLabelFor(combo);
-        combo.setFont(new Font("Segoe UI", Font.PLAIN,17));
-        combo.setPreferredSize(new java.awt.Dimension(width,54));
-        combo.setMinimumSize(new java.awt.Dimension(100,54));
+        combo.putClientProperty("field",title);
+        combo.setFont(new Font("Segoe UI", Font.PLAIN,18));
+        combo.setPreferredSize(new java.awt.Dimension(width,60));
+        combo.setMinimumSize(new java.awt.Dimension(100,60));
         combo.setBackground(Ocean.SURFACE);
         combo.setForeground(Ocean.TEXT);
         panel.add(label,BorderLayout.NORTH);
@@ -171,6 +172,12 @@ public final class ControlPanel extends Ocean.Glass {
         runButton.setEnabled(hasStops);
         compareButton.setEnabled(hasStops);
         animateButton.setEnabled(hasStops);
+    }
+
+    void onEndpointChange(Runnable action) {
+        sourceCombo.addActionListener(e -> action.run());
+        destinationCombo.addActionListener(e -> action.run());
+        action.run();
     }
 
     public Stop getSelectedSource() {
