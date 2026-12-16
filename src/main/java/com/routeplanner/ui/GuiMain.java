@@ -1,281 +1,260 @@
 package com.routeplanner.ui;
 
-import com.routeplanner.RoutePlanner;
-import com.routeplanner.SampleNetwork;
-import com.routeplanner.Stop;
-import com.routeplanner.TransportGraph;
+import com.routeplanner.*;
+import javax.swing.*;
+import java.awt.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 
-import javax.swing.BorderFactory;
-import javax.swing.JFrame;
-import javax.swing.JLabel;
-import javax.swing.JOptionPane;
-import javax.swing.JPanel;
-import javax.swing.SwingUtilities;
-import javax.swing.Timer;
-import javax.swing.UIManager;
-import java.awt.BorderLayout;
-import java.awt.Color;
-import java.awt.Font;
-
-/**
- * Desktop Swing entry point for the Public Transport Route Planner (UI Phase 4).
- */
 public final class GuiMain {
+    private final JFrame frame = new JFrame("Public Transport Route Planner");
+    private final GraphPanel canvas;
+    private final ResultPanel insights = new ResultPanel();
+    private final JLabel status = Ocean.label("Ready", 14, false);
+    private final JLabel network = Ocean.label("",14,true);
+    private final ControlPanel controls;
+    private final Timer playback = new Timer(550, e -> advance(1));
+    private TransportGraph graph;
+    private SwingWorker<?,?> worker;
+    private Run run;
+    private int index;
 
-    private static final int ANIMATION_DELAY_MS = 550;
-
-    private GuiMain() {
-        // Entry point class
-    }
+    private record Run(QueryMode mode, String source, String destination,
+                       List<RoutePlanner.Step> steps, QueryPresenter.FormattedQueryOutcome outcome) {}
 
     public static void main(String[] args) {
-        setSystemLookAndFeel();
-        SwingUtilities.invokeLater(() -> {
-            TransportGraph graph = SampleNetwork.createDefaultGraph();
-            JFrame frame = createFrame(graph);
-            frame.setVisible(true);
-        });
+        SwingUtilities.invokeLater(() -> createFrame(SampleNetwork.createDefaultGraph()).setVisible(true));
     }
 
-    /**
-     * Builds the main application frame with visual route highlighting,
-     * BFS vs Dijkstra comparison, step-by-step animation, and custom network loading.
-     *
-     * @param initialGraph initial transport network to display and query
-     * @return configured JFrame ready to show
-     */
-    public static JFrame createFrame(TransportGraph initialGraph) {
-        JFrame frame = new JFrame("Public Transport Route Planner");
+    public static JFrame createFrame(TransportGraph graph) { return new GuiMain(graph).frame; }
+
+    private GuiMain(TransportGraph initial) {
+        frame.setUndecorated(true);
+        frame.getRootPane().setWindowDecorationStyle(JRootPane.NONE);
+        graph = initial;
+        canvas = new GraphPanel(graph);
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        frame.setLayout(new BorderLayout(0, 0));
+        JPanel root = new JPanel(new BorderLayout(12,12));
+        root.setBackground(Ocean.DEEP);
+        root.setBorder(BorderFactory.createEmptyBorder(0,0,10,0));
+        frame.setContentPane(root);
+        controls = new ControlPanel(graph, () -> query(false,false), () -> query(true,false),
+                () -> query(false,true), this::reset, this::edit, () -> load(SampleNetwork.createDefaultGraph()));
+        JPanel north = transparent(new BorderLayout(0,8));
+        north.add(header(),BorderLayout.NORTH);
+        JPanel inset = transparent(new BorderLayout());
+        inset.setBorder(BorderFactory.createEmptyBorder(0,16,0,16));
+        inset.add(controls);
+        north.add(inset);
+        root.add(north,BorderLayout.NORTH);
 
-        final TransportGraph[] currentGraph = {initialGraph};
-        final RoutePlanner[] currentPlanner = {new RoutePlanner(initialGraph)};
-
-        GraphPanel graphPanel = new GraphPanel(initialGraph);
-        ResultPanel resultPanel = new ResultPanel();
-        JLabel statusLabel = new JLabel(buildStatusText(initialGraph, "Ready."));
-        final Timer[] activeTimer = new Timer[1];
-
-        Runnable stopAnimation = () -> {
-            if (activeTimer[0] != null && activeTimer[0].isRunning()) {
-                activeTimer[0].stop();
-            }
-            activeTimer[0] = null;
-        };
-
-        final ControlPanel[] controlHolder = new ControlPanel[1];
-
-        java.util.function.BiConsumer<TransportGraph, String> applyNewGraph = (nextGraph, note) -> {
-            stopAnimation.run();
-            currentGraph[0] = nextGraph;
-            currentPlanner[0] = new RoutePlanner(nextGraph);
-            graphPanel.setGraph(nextGraph);
-            controlHolder[0].setStops(nextGraph.getStops());
-            resultPanel.clearResult();
-            statusLabel.setText(buildStatusText(nextGraph, note));
-        };
-
-        ControlPanel controlPanel = new ControlPanel(
-                initialGraph,
-                () -> {
-                    stopAnimation.run();
-                    Stop source = controlHolder[0].getSelectedSource();
-                    Stop destination = controlHolder[0].getSelectedDestination();
-                    QueryMode mode = controlHolder[0].getSelectedMode();
-                    if (source == null || destination == null || mode == null) {
-                        return;
-                    }
-                    try {
-                        QueryPresenter.FormattedQueryOutcome outcome = QueryPresenter.execute(
-                                currentPlanner[0], mode, source.getId(), destination.getId());
-                        resultPanel.showOutcome(outcome);
-                        applyFullHighlight(graphPanel, mode, outcome);
-                        statusLabel.setText(buildStatusText(currentGraph[0], outcome.summaryBanner()));
-                    } catch (RuntimeException ex) {
-                        showError(frame, ex.getMessage());
-                    }
-                },
-                () -> {
-                    stopAnimation.run();
-                    Stop source = controlHolder[0].getSelectedSource();
-                    Stop destination = controlHolder[0].getSelectedDestination();
-                    if (source == null || destination == null) {
-                        return;
-                    }
-                    try {
-                        QueryPresenter.FormattedQueryOutcome outcome = QueryPresenter.compareBfsAndDijkstra(
-                                currentPlanner[0], source.getId(), destination.getId());
-                        resultPanel.showOutcome(outcome);
-                        graphPanel.setHighlight(GraphHighlight.forComparison(
-                                outcome.routeResult(),
-                                outcome.secondaryRouteResult()));
-                        statusLabel.setText(buildStatusText(currentGraph[0], outcome.summaryBanner()));
-                    } catch (RuntimeException ex) {
-                        showError(frame, ex.getMessage());
-                    }
-                },
-                () -> {
-                    stopAnimation.run();
-                    Stop source = controlHolder[0].getSelectedSource();
-                    Stop destination = controlHolder[0].getSelectedDestination();
-                    QueryMode mode = controlHolder[0].getSelectedMode();
-                    if (source == null || destination == null || mode == null) {
-                        return;
-                    }
-                    try {
-                        QueryPresenter.FormattedQueryOutcome outcome = QueryPresenter.execute(
-                                currentPlanner[0], mode, source.getId(), destination.getId());
-                        resultPanel.showOutcome(outcome);
-                        activeTimer[0] = startStepAnimation(
-                                currentGraph[0], graphPanel, statusLabel, mode, outcome);
-                    } catch (RuntimeException ex) {
-                        showError(frame, ex.getMessage());
-                    }
-                },
-                () -> {
-                    stopAnimation.run();
-                    controlHolder[0].resetSelections();
-                    resultPanel.clearResult();
-                    graphPanel.setHighlight(GraphHighlight.none());
-                    statusLabel.setText(buildStatusText(currentGraph[0], "Reset to default selections."));
-                },
-                () -> {
-                    TransportGraph edited = NetworkEditorDialog.showDialog(frame, currentGraph[0]);
-                    if (edited != null) {
-                        applyNewGraph.accept(edited, "Loaded custom network.");
-                    }
-                },
-                () -> applyNewGraph.accept(
-                        SampleNetwork.createDefaultGraph(),
-                        "Restored default A–E sample network."));
-        controlHolder[0] = controlPanel;
-
-        JPanel topContainer = new JPanel(new BorderLayout());
-        topContainer.add(createHeaderPanel(), BorderLayout.NORTH);
-        topContainer.add(controlPanel, BorderLayout.SOUTH);
-
-        frame.add(topContainer, BorderLayout.NORTH);
-        frame.add(graphPanel, BorderLayout.CENTER);
-        frame.add(resultPanel, BorderLayout.EAST);
-        frame.add(createStatusBar(statusLabel), BorderLayout.SOUTH);
-
-        frame.pack();
-        frame.setMinimumSize(frame.getPreferredSize());
+        Ocean.Glass map = new Ocean.Glass();
+        map.setLayout(new BorderLayout());
+        map.setBorder(BorderFactory.createEmptyBorder(12,12,8,12));
+        JPanel title = transparent(new BorderLayout());
+        title.add(Ocean.label("Network Visualization",20,true));
+        JPanel view = transparent(new FlowLayout(FlowLayout.RIGHT,4,0));
+        button(view,"-","Zoom out",() -> canvas.zoom(.84));
+        button(view,"+","Zoom in",() -> canvas.zoom(1.19));
+        button(view,"Fit","Fit network to canvas",() -> canvas.fit());
+        title.add(view,BorderLayout.EAST);
+        map.add(title,BorderLayout.NORTH);
+        JScrollPane viewport = new JScrollPane(canvas);
+        viewport.setBorder(null);
+        viewport.getViewport().setBackground(Ocean.DEEP);
+        map.add(viewport);
+        button(view,"Reset view","Restore default zoom",() -> canvas.zoom(0));
+        JPanel player = transparent(new FlowLayout(FlowLayout.LEFT,4,2));
+        button(player,"Play","Play or resume",this::play);
+        button(player,"Pause","Pause playback",playback::stop);
+        button(player,"Previous","Previous step",() -> manual(-1));
+        button(player,"Next","Next step",() -> manual(1));
+        button(player,"Restart","Restart playback",() -> { if (run != null) { playback.stop(); index=-1; play(); } });
+        JComboBox<String> speed = new JComboBox<>(new String[]{"0.5x","1x","1.5x","2x","4x"});
+        speed.setSelectedIndex(1);
+        speed.getAccessibleContext().setAccessibleName("Playback speed");
+        speed.addActionListener(e -> playback.setDelay(new int[]{1100,550,367,275,138}[speed.getSelectedIndex()]));
+        player.add(speed);
+        map.add(player,BorderLayout.SOUTH);
+        map.setMinimumSize(new Dimension(250,160));
+        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,map,insights);
+        split.setBackground(Ocean.DEEP);
+        split.setResizeWeight(.74);
+        split.setDividerSize(6);
+        split.setBorder(null);
+        JPanel body = transparent(new BorderLayout());
+        body.setBorder(BorderFactory.createEmptyBorder(0,16,0,16));
+        body.add(split);
+        root.add(body);
+        status.setBorder(BorderFactory.createEmptyBorder(0,16,0,16));
+        root.add(status,BorderLayout.SOUTH);
+        frame.setSize(1300,810);
+        Dimension screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds().getSize();
+        frame.setMinimumSize(new Dimension(Math.min(920,screen.width),Math.min(540,screen.height)));
+        frame.setSize(Math.min(1300,screen.width),Math.min(810,screen.height));
         frame.setLocationRelativeTo(null);
-        return frame;
-    }
-
-    private static void applyFullHighlight(
-            GraphPanel graphPanel,
-            QueryMode mode,
-            QueryPresenter.FormattedQueryOutcome outcome) {
-        if (mode == QueryMode.REACHABILITY_DFS && outcome.reachabilityResult() != null) {
-            graphPanel.setHighlight(GraphHighlight.forReachability(
-                    outcome.reachabilityResult(),
-                    outcome.reachabilityResult().getExplorationOrder().size()));
-        } else if (outcome.routeResult() != null) {
-            graphPanel.setHighlight(GraphHighlight.forRoute(
-                    mode,
-                    outcome.routeResult(),
-                    outcome.routeResult().getSelectedEdges().size()));
-        }
-    }
-
-    private static Timer startStepAnimation(
-            TransportGraph graph,
-            GraphPanel graphPanel,
-            JLabel statusLabel,
-            QueryMode mode,
-            QueryPresenter.FormattedQueryOutcome outcome) {
-
-        int totalSteps = (mode == QueryMode.REACHABILITY_DFS && outcome.reachabilityResult() != null)
-                ? outcome.reachabilityResult().getExplorationOrder().size()
-                : (outcome.routeResult() != null ? outcome.routeResult().getSelectedEdges().size() : 0);
-
-        final int[] step = {mode == QueryMode.REACHABILITY_DFS ? 1 : 0};
-        updateAnimationFrame(graph, graphPanel, statusLabel, mode, outcome, step[0], totalSteps);
-
-        if (step[0] >= totalSteps) {
-            return null;
-        }
-
-        Timer timer = new Timer(ANIMATION_DELAY_MS, null);
-        timer.addActionListener(e -> {
-            step[0]++;
-            updateAnimationFrame(graph, graphPanel, statusLabel, mode, outcome, step[0], totalSteps);
-            if (step[0] >= totalSteps) {
-                timer.stop();
-                statusLabel.setText(buildStatusText(graph, outcome.summaryBanner()));
-            }
+        split.setDividerLocation((int)(frame.getWidth()*.72));
+        frame.addWindowListener(new java.awt.event.WindowAdapter() {
+            public void windowClosed(java.awt.event.WindowEvent e) { interrupt(); }
         });
-        timer.start();
-        return timer;
+        load(initial);
     }
 
-    private static void updateAnimationFrame(
-            TransportGraph graph,
-            GraphPanel graphPanel,
-            JLabel statusLabel,
-            QueryMode mode,
-            QueryPresenter.FormattedQueryOutcome outcome,
-            int step,
-            int totalSteps) {
-        if (mode == QueryMode.REACHABILITY_DFS && outcome.reachabilityResult() != null) {
-            graphPanel.setHighlight(GraphHighlight.forReachability(outcome.reachabilityResult(), step));
-        } else if (outcome.routeResult() != null) {
-            graphPanel.setHighlight(GraphHighlight.forRoute(mode, outcome.routeResult(), step));
-        }
-        statusLabel.setText(buildStatusText(graph, "Animating step " + step + " of " + totalSteps + "..."));
+    private JPanel header() {
+        JPanel panel = new Ocean.Glass();
+        panel.setLayout(new BorderLayout());
+        panel.setBorder(BorderFactory.createEmptyBorder(3,8,6,8));
+        JPanel names = transparent(new GridLayout(2,1));
+        names.add(Ocean.label("Public Transport Route Planner",28,true));
+        names.add(Ocean.label("Intelligent Network & Route Visualization",14,false));
+        JLabel logo = new JLabel(new TransitIcon("Network",Ocean.CYAN,44));
+        logo.setBorder(BorderFactory.createEmptyBorder(0,0,0,14));
+        panel.add(logo,BorderLayout.WEST);
+        panel.add(names);
+        JPanel tools = transparent(new FlowLayout(FlowLayout.RIGHT,12,12));
+        tools.add(network);
+        JComboBox<String> themes = new StationCombo<>(new String[]{"Ocean Glass","Deep Lagoon"});
+        themes.getAccessibleContext().setAccessibleName("Theme");
+        themes.addActionListener(e -> {
+            boolean lagoon = themes.getSelectedIndex()==1;
+            frame.getContentPane().setBackground(lagoon ? new Color(7,33,41) : Ocean.DEEP);
+            canvas.setAlternate(lagoon);
+        });
+        tools.add(themes);
+        JCheckBox motion = new JCheckBox("Reduced motion");
+        motion.setOpaque(false);
+        motion.setForeground(Ocean.TEXT);
+        motion.addActionListener(e -> {
+            frame.getRootPane().putClientProperty("reducedMotion",motion.isSelected());
+            canvas.setMotion(!motion.isSelected());
+        });
+        JPopupMenu settings = new JPopupMenu();
+        motion.setOpaque(true);
+        motion.setBackground(Ocean.NAVY);
+        settings.add(motion);
+        JButton gear = Ocean.button("",false);
+        gear.setToolTipText("Settings");
+        gear.getAccessibleContext().setAccessibleName("Settings");
+        gear.setIcon(new TransitIcon("Settings",Ocean.TEXT,20));
+        gear.addActionListener(e -> settings.show(gear,0,gear.getHeight()));
+        tools.add(gear);
+        panel.add(tools,BorderLayout.EAST);
+        new WindowControls(frame, panel, tools);
+        return panel;
     }
 
-    private static void showError(JFrame frame, String message) {
-        JOptionPane.showMessageDialog(frame, message, "Query Error", JOptionPane.ERROR_MESSAGE);
+    private static JPanel transparent(LayoutManager layout) {
+        JPanel p = new JPanel(layout); p.setOpaque(false); return p;
     }
 
-    private static String buildStatusText(TransportGraph graph, String stateNote) {
-        return "Network: " + graph.getStopCount() + " stops, "
-                + graph.getDirectedEdgeCount() + " directed edges (waiting time excluded)  |  "
-                + stateNote;
+    private static void button(JPanel panel,String name,String hint,Runnable action) {
+        JButton b = Ocean.button(name,false);
+        b.setToolTipText(hint);
+        b.addActionListener(e -> action.run());
+        panel.add(b);
     }
 
-    private static JPanel createHeaderPanel() {
-        JPanel header = new JPanel(new BorderLayout(4, 4));
-        header.setBackground(new Color(15, 23, 42));
-        header.setBorder(BorderFactory.createEmptyBorder(14, 20, 14, 20));
-
-        JLabel title = new JLabel("Public Transport Route Planner");
-        title.setForeground(Color.WHITE);
-        title.setFont(new Font("SansSerif", Font.BOLD, 18));
-
-        JLabel subtitle = new JLabel("Project 89 • Java & Data Structures");
-        subtitle.setForeground(new Color(148, 163, 184));
-        subtitle.setFont(new Font("SansSerif", Font.PLAIN, 13));
-
-        header.add(title, BorderLayout.WEST);
-        header.add(subtitle, BorderLayout.EAST);
-        return header;
+    private void interrupt() {
+        playback.stop();
+        if (worker != null) worker.cancel(true);
+        worker = null;
+        run = null;
+        canvas.finalRoute(false);
+        canvas.setDistances(Map.of());
     }
 
-    private static JPanel createStatusBar(JLabel statusLabel) {
-        JPanel statusBar = new JPanel(new BorderLayout());
-        statusBar.setBackground(new Color(241, 245, 249));
-        statusBar.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(1, 0, 0, 0, new Color(203, 213, 225)),
-                BorderFactory.createEmptyBorder(8, 16, 8, 16)));
-
-        statusLabel.setForeground(new Color(51, 65, 85));
-        statusLabel.setFont(new Font("SansSerif", Font.PLAIN, 12));
-
-        statusBar.add(statusLabel, BorderLayout.WEST);
-        return statusBar;
+    private void reset() {
+        interrupt();
+        controls.resetSelections();
+        canvas.zoom(0);
+        canvas.setHighlight(GraphHighlight.none());
+        insights.clearResult();
+        status.setText("Ready");
     }
 
-    private static void setSystemLookAndFeel() {
-        try {
-            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
-        } catch (Exception ignored) {
-            // Fall back to default Swing look and feel
-        }
+    private void load(TransportGraph next) {
+        graph = next;
+        reset();
+        controls.setStops(next.getStops());
+        canvas.setGraph(next);
+        network.setText(next.getStopCount()+" stops  /  "+next.getDirectedEdgeCount()+" connections");
+    }
+
+    private void edit() {
+        playback.stop();
+        TransportGraph edited = NetworkEditorDialog.showDialog(frame,graph);
+        if (edited != null) load(edited);
+    }
+
+    private void query(boolean compare, boolean animate) {
+        interrupt();
+        if (controls.getSelectedSource()==null || controls.getSelectedDestination()==null) return;
+        var source = controls.getSelectedSource().getId();
+        var dest = controls.getSelectedDestination().getId();
+        var mode = controls.getSelectedMode();
+        var snapshot = graph;
+        status.setText("Calculating...");
+        worker = new SwingWorker<Run,Void>() {
+            protected Run doInBackground() {
+                List<RoutePlanner.Step> steps = new ArrayList<>();
+                var planner = new RoutePlanner(snapshot, step -> {
+                    if (isCancelled()) throw new CancellationException();
+                    steps.add(step);
+                });
+                var result = compare ? QueryPresenter.compareBfsAndDijkstra(planner,source,dest)
+                        : QueryPresenter.execute(planner,mode,source,dest);
+                return new Run(mode,source,dest,steps,result);
+            }
+            protected void done() {
+                if (worker != this || isCancelled()) return;
+                try {
+                    run = get();
+                    insights.showRun(run.outcome(),run.mode(),run.steps());
+                    index = run.steps().size();
+                    finish();
+                    if (compare) run = null;
+                    else if (animate) { index=-1; play(); }
+                } catch (ExecutionException ex) { status.setText(ex.getCause().getMessage()); }
+                catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+            }
+        };
+        worker.execute();
+    }
+
+    private void finish() {
+        var out = run.outcome();
+        canvas.finalRoute(out.routeResult()!=null && out.routeResult().isFound() && out.secondaryRouteResult()==null);
+        canvas.setDistances(Map.of());
+        if (out.secondaryRouteResult()!=null)
+            canvas.setHighlight(GraphHighlight.forComparison(out.routeResult(),out.secondaryRouteResult()));
+        else if (out.routeResult()!=null)
+            canvas.setHighlight(GraphHighlight.forRoute(run.mode(),out.routeResult(),out.routeResult().getLinkCount()));
+        else canvas.setHighlight(GraphHighlight.forReachability(out.reachabilityResult(),run.steps().size()));
+        status.setText(out.summaryBanner());
+    }
+
+    private void play() {
+        if (playback.isRunning()) return;
+        if (run == null) { query(false,true); return; }
+        if (index >= run.steps().size()) index=-1;
+        advance(1);
+        if (index < run.steps().size()) playback.start();
+    }
+
+    private void manual(int delta) { playback.stop(); advance(delta); }
+
+    private void advance(int delta) {
+        if (run == null) return;
+        index = Math.max(0,Math.min(run.steps().size(),index+delta));
+        if (index == run.steps().size()) { playback.stop(); finish(); return; }
+        canvas.finalRoute(false);
+        var step = run.steps().get(index);
+        canvas.setHighlight(GraphHighlight.traversal(run.mode(),run.steps(),index,run.source(),run.destination()));
+        canvas.setDistances(step.values());
+        canvas.showStep(run.steps(),index);
+        status.setText((index+1)+" / "+run.steps().size()+"     "+step.action()+" "+step.current()+"     "+step.frontier());
     }
 }

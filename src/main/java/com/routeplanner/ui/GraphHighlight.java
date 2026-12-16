@@ -31,6 +31,28 @@ public final class GraphHighlight {
     private final String destinationStopId;
     private final String activeStopId;
 
+    static GraphHighlight traversal(QueryMode mode, java.util.List<com.routeplanner.RoutePlanner.Step> steps,
+                                    int index, String source, String destination) {
+        Set<String> nodes = new LinkedHashSet<>();
+        Set<String> edges = new LinkedHashSet<>();
+        for (int i = 0; i <= index; i++) {
+            var step = steps.get(i);
+            if (mode == QueryMode.REACHABILITY_DFS && step.action().equals("Backtrack")) {
+                nodes.remove(step.current());
+                edges.removeIf(key -> key.endsWith("->" + step.current()));
+                continue;
+            }
+            if (mode != QueryMode.REACHABILITY_DFS || step.action().equals("Visit")) nodes.add(step.current());
+            if (step.edge() != null) edges.add(edgeKey(step.edge().getSourceId(), step.edge().getDestinationId()));
+        }
+        var kind = switch (mode) {
+            case FEWEST_LINKS_BFS -> HighlightKind.BFS_ROUTE;
+            case REACHABILITY_DFS -> HighlightKind.DFS_REACHABILITY;
+            case MINIMUM_TIME_DIJKSTRA -> HighlightKind.DIJKSTRA_ROUTE;
+        };
+        return new GraphHighlight(kind, edges, Set.of(), nodes, source, destination, steps.get(index).current());
+    }
+
     private GraphHighlight(
             HighlightKind kind,
             Set<String> primaryEdgeKeys,

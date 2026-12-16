@@ -5,9 +5,9 @@ package com.routeplanner.ui;
  */
 public enum QueryMode {
 
-    FEWEST_LINKS_BFS("Fewest Links — BFS"),
-    REACHABILITY_DFS("Reachable Stops — DFS"),
-    MINIMUM_TIME_DIJKSTRA("Minimum Travel Time — Dijkstra");
+    FEWEST_LINKS_BFS("BFS — Fewest Links"),
+    REACHABILITY_DFS("DFS — Reachability"),
+    MINIMUM_TIME_DIJKSTRA("Dijkstra — Fastest Route");
 
     private final String displayName;
 

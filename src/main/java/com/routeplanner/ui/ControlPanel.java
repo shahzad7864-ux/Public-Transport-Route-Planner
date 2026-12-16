@@ -18,7 +18,7 @@ import java.util.Collection;
  * Top control bar allowing stop selection, algorithm mode choice, comparison,
  * step-by-step animation, network loading, and reset.
  */
-public final class ControlPanel extends JPanel {
+public final class ControlPanel extends Ocean.Glass {
 
     private final JComboBox<Stop> sourceCombo;
     private final JComboBox<Stop> destinationCombo;
@@ -38,75 +38,106 @@ public final class ControlPanel extends JPanel {
             Runnable onReset,
             Runnable onLoadNetwork,
             Runnable onRestoreSample) {
-        setLayout(new BorderLayout());
-        setBackground(new Color(241, 245, 249));
-        setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(203, 213, 225)));
-
-        Font labelFont = new Font("SansSerif", Font.BOLD, 12);
-
-        JPanel queryRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 8));
+        setLayout(new BorderLayout(0, 12));
+        setBorder(BorderFactory.createEmptyBorder(16,24,16,24));
+        sourceCombo = new StationCombo<>();
+        destinationCombo = new StationCombo<>();
+        modeCombo = new StationCombo<>(QueryMode.values());
+        JPanel queryRow = new JPanel(new java.awt.GridBagLayout());
         queryRow.setOpaque(false);
-
-        JLabel sourceLabel = new JLabel("From:");
-        sourceLabel.setFont(labelFont);
-        sourceCombo = new JComboBox<>();
-
-        JLabel destinationLabel = new JLabel("To:");
-        destinationLabel.setFont(labelFont);
-        destinationCombo = new JComboBox<>();
-
-        JLabel modeLabel = new JLabel("Mode:");
-        modeLabel.setFont(labelFont);
-        modeCombo = new JComboBox<>(QueryMode.values());
-
-        runButton = new JButton("Run Query");
-        runButton.setFont(labelFont);
-        runButton.addActionListener(e -> onRun.run());
-
-        compareButton = new JButton("Compare BFS vs Dijkstra");
-        compareButton.addActionListener(e -> onCompare.run());
-
-        animateButton = new JButton("Animate Steps");
-        animateButton.addActionListener(e -> onAnimate.run());
-
-        resetButton = new JButton("Reset");
-        resetButton.addActionListener(e -> onReset.run());
-
-        queryRow.add(sourceLabel);
-        queryRow.add(sourceCombo);
-        queryRow.add(destinationLabel);
-        queryRow.add(destinationCombo);
-        queryRow.add(modeLabel);
-        queryRow.add(modeCombo);
-        queryRow.add(runButton);
-        queryRow.add(compareButton);
-        queryRow.add(animateButton);
-        queryRow.add(resetButton);
-
-        JPanel networkRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 4));
-        networkRow.setOpaque(false);
-        networkRow.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, new Color(226, 232, 240)));
-
-        JLabel networkLabel = new JLabel("Dataset:");
-        networkLabel.setFont(labelFont);
-        loadNetworkButton = new JButton("Load Custom Network...");
-        loadNetworkButton.addActionListener(e -> onLoadNetwork.run());
-
-        restoreSampleButton = new JButton("Restore Default Sample");
-        restoreSampleButton.addActionListener(e -> onRestoreSample.run());
-
-        networkRow.add(networkLabel);
-        networkRow.add(loadNetworkButton);
-        networkRow.add(restoreSampleButton);
-
-        add(queryRow, BorderLayout.NORTH);
-        add(networkRow, BorderLayout.SOUTH);
+        var swap = Ocean.button("\u21c4", false);
+        var swapIcon = new TransitIcon("Swap",Ocean.CYAN,22);
+        swap.setIcon(swapIcon);
+        swap.setText("");
+        swap.setPreferredSize(new java.awt.Dimension(46,46));
+        javax.swing.Timer rotate = new javax.swing.Timer(16,null);
+        long[] start = {0};
+        rotate.addActionListener(e -> {
+            double t = Math.min(1,(System.nanoTime()-start[0])/220000000.0);
+            swapIcon.angle = Math.PI * t;
+            swap.repaint();
+            if (t == 1) rotate.stop();
+        });
+        swap.setToolTipText("Swap origin and destination");
+        swap.getAccessibleContext().setAccessibleName("Swap origin and destination");
+        swap.addActionListener(e -> {
+            if (Ocean.motion(swap)) { start[0] = System.nanoTime(); rotate.restart(); }
+            Object origin = sourceCombo.getSelectedItem();
+            sourceCombo.setSelectedItem(destinationCombo.getSelectedItem());
+            destinationCombo.setSelectedItem(origin);
+        });
+        runButton = action("Run Query", onRun, true);
+        runButton.setPreferredSize(new java.awt.Dimension(178,56));
+        var constraints = new java.awt.GridBagConstraints();
+        constraints.gridy = 0;
+        constraints.anchor = java.awt.GridBagConstraints.SOUTH;
+        constraints.fill = java.awt.GridBagConstraints.HORIZONTAL;
+        constraints.insets = new java.awt.Insets(0,0,0,12);
+        for (var component : new java.awt.Component[]{field("From", sourceCombo, 275), swap,
+                field("To", destinationCombo, 275), field("Mode", modeCombo, 310), runButton}) {
+            constraints.weightx = component instanceof JPanel ? 1 : 0;
+            queryRow.add(component, constraints);
+        }
+        JPanel actions = new JPanel(new java.awt.GridLayout(1,5,8,0));
+        actions.setOpaque(false);
+        compareButton = action("Compare BFS vs Dijkstra", onCompare, false);
+        animateButton = action("Animate Steps", onAnimate, false);
+        resetButton = action("Reset", onReset, false);
+        loadNetworkButton = action("Load Custom Network", onLoadNetwork, false);
+        restoreSampleButton = action("Restore Default Sample", onRestoreSample, false);
+        for (var button : new JButton[]{compareButton, animateButton, resetButton, loadNetworkButton, restoreSampleButton})
+            actions.add(button);
+        addComponentListener(new java.awt.event.ComponentAdapter() {
+            private boolean compact;
+            @Override public void componentResized(java.awt.event.ComponentEvent event) {
+                boolean next = getWidth() < 960;
+                if (next == compact) return;
+                compact = next;
+                var grid = (java.awt.GridBagLayout) queryRow.getLayout();
+                int i = 0;
+                for (var item : queryRow.getComponents()) {
+                    var c = grid.getConstraints(item);
+                    c.gridx = next && i >= 3 ? (i == 3 ? 0 : 2) : i;
+                    c.gridy = next && i >= 3 ? 1 : 0;
+                    c.gridwidth = next && i == 3 ? 2 : 1;
+                    grid.setConstraints(item,c);
+                    i++;
+                }
+                actions.setLayout(new java.awt.GridLayout(next ? 2 : 1,0,8,4));
+                revalidate();
+            }
+        });
+        add(queryRow, BorderLayout.CENTER);
+        add(actions, BorderLayout.SOUTH);
 
         setStops(graph.getStops());
     }
 
     public ControlPanel(TransportGraph graph, Runnable onRun, Runnable onReset) {
         this(graph, onRun, () -> { }, () -> { }, onReset, () -> { }, () -> { });
+    }
+
+    private static JButton action(String text, Runnable callback, boolean primary) {
+        JButton button = Ocean.button(text, primary);
+        button.setIcon(new TransitIcon(text,Ocean.TEXT,17));
+        button.addActionListener(e -> callback.run());
+        return button;
+    }
+
+    private static JPanel field(String title, JComboBox<?> combo, int width) {
+        JPanel panel = new JPanel(new BorderLayout(0,5));
+        panel.setOpaque(false);
+        JLabel label = Ocean.label(title,15,true);
+        label.setIcon(new TransitIcon(title,title.equals("From") ? Ocean.GREEN : Ocean.CYAN,17));
+        label.setLabelFor(combo);
+        combo.setFont(new Font("Segoe UI", Font.PLAIN,17));
+        combo.setPreferredSize(new java.awt.Dimension(width,54));
+        combo.setMinimumSize(new java.awt.Dimension(100,54));
+        combo.setBackground(Ocean.SURFACE);
+        combo.setForeground(Ocean.TEXT);
+        panel.add(label,BorderLayout.NORTH);
+        panel.add(combo);
+        return panel;
     }
 
     public void setStops(Collection<Stop> stops) {

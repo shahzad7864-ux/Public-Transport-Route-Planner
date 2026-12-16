@@ -1,5 +1,18 @@
 # Public Transport Route Planner Using Java and Data Structures (Project 89)
 
+## Ocean Glass desktop dashboard
+
+With JDK 17 or newer and Maven on your PATH, run these commands from the project directory in Windows Command Prompt.
+
+```cmd
+mvn test
+java -cp target/classes com.routeplanner.ui.GuiMain
+```
+
+Choose two stops and a mode, then select **Run Query**. **Animate Steps** replays search events, including queue operations, DFS branch changes, and tentative travel times. Use Previous or Next to inspect a step. Reset or starting another query interrupts playback. **Compare BFS vs Dijkstra** shows both routes and their measured costs. The network editor accepts directed and bidirectional connections. Reduced motion disables ambient graph movement.
+
+
+
 - **Student:** Shahzad Hussain
 - **ERP ID:** RU-25-11325
 - **Course:** Object Oriented Programming with Java (`RU-200-01-00029`)

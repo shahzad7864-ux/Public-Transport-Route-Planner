@@ -23,7 +23,21 @@ public final class RoutePlanner {
 
     private final TransportGraph graph;
 
+    public record Step(String current, Edge edge, String action, String frontier, Map<String, Long> values,
+                       List<String> pending) {
+        private Step(String current, Edge edge, String action, String frontier, Map<String,Long> values) {
+            this(current,edge,action,frontier,values,List.of());
+        }
+    }
+
+    private final java.util.function.Consumer<Step> observer;
+
     public RoutePlanner(TransportGraph graph) {
+        this(graph, null);
+    }
+
+    public RoutePlanner(TransportGraph graph, java.util.function.Consumer<Step> observer) {
+        this.observer = observer;
         this.graph = Objects.requireNonNull(graph, "graph must not be null");
     }
 
@@ -39,6 +53,7 @@ public final class RoutePlanner {
         Stop destination = graph.getStop(destinationId);
 
         if (source.getId().equals(destination.getId())) {
+            if (observer != null) observer.accept(new Step(sourceId, null, "Visit", "[]", Map.of(sourceId, 0L)));
             return RouteResult.found(source, destination, List.of(source), List.of(), 0L, 0);
         }
 
@@ -48,10 +63,13 @@ public final class RoutePlanner {
 
         visited.add(source.getId());
         queue.add(source.getId());
+        Map<String, Long> levels = new HashMap<>();
+        if (observer != null) levels.put(sourceId, 0L);
 
         boolean found = false;
         while (!queue.isEmpty()) {
             String currentId = queue.poll();
+            if (observer != null) observer.accept(new Step(currentId, null, "Visit level " + levels.get(currentId), "Queue " + queue, Map.of(),List.copyOf(queue)));
             if (currentId.equals(destination.getId())) {
                 found = true;
                 break;
@@ -62,6 +80,10 @@ public final class RoutePlanner {
                     visited.add(neighborId);
                     predecessorEdge.put(neighborId, edge);
                     queue.add(neighborId);
+                    if (observer != null) {
+                        levels.put(neighborId, levels.get(currentId) + 1);
+                        observer.accept(new Step(neighborId, edge, "Discover level " + levels.get(neighborId), "Queue " + queue, Map.of(),List.copyOf(queue)));
+                    }
                 }
             }
         }
@@ -91,9 +113,19 @@ public final class RoutePlanner {
 
         visited.add(source.getId());
         stack.push(source.getId());
+        Map<String, Edge> parents = new HashMap<>();
+        Deque<String> branch = new ArrayDeque<>();
 
         while (!stack.isEmpty()) {
             String currentId = stack.pop();
+            if (observer != null) {
+                Edge parent = parents.get(currentId);
+                while (parent != null && !branch.isEmpty() && !branch.peek().equals(parent.getSourceId())) {
+                    observer.accept(new Step(branch.pop(), null, "Backtrack", "Stack " + stack, Map.of(),List.copyOf(stack)));
+                }
+                branch.push(currentId);
+                observer.accept(new Step(currentId, parent, "Visit", "Stack " + stack, Map.of(),List.copyOf(stack)));
+            }
             Stop currentStop = graph.getStop(currentId);
             reachableStops.add(currentStop);
             explorationOrder.add(currentStop);
@@ -104,6 +136,10 @@ public final class RoutePlanner {
                 if (!visited.contains(neighborId)) {
                     visited.add(neighborId);
                     stack.push(neighborId);
+                    if (observer != null) {
+                        parents.put(neighborId, outgoing.get(i));
+                        observer.accept(new Step(neighborId, null, "Push", "Stack " + stack, Map.of(),List.copyOf(stack)));
+                    }
                 }
             }
         }
@@ -124,6 +160,7 @@ public final class RoutePlanner {
         Stop destination = graph.getStop(destinationId);
 
         if (source.getId().equals(destination.getId())) {
+            if (observer != null) observer.accept(new Step(sourceId, null, "Visit", "[]", Map.of(sourceId, 0L)));
             return RouteResult.found(source, destination, List.of(source), List.of(), 0L, 0);
         }
 
@@ -146,6 +183,7 @@ public final class RoutePlanner {
                 staleEntriesSkipped++;
                 continue;
             }
+            if (observer != null) observer.accept(new Step(current.stopId(), null, "Settle", frontier(pq), Map.copyOf(bestMinutes)));
             if (current.stopId().equals(destination.getId())) {
                 found = true;
                 break;
@@ -167,6 +205,7 @@ public final class RoutePlanner {
                     bestMinutes.put(neighborId, candidateMinutes);
                     predecessorEdge.put(neighborId, edge);
                     pq.add(new DijkstraNode(neighborId, candidateMinutes));
+                    if (observer != null) observer.accept(new Step(neighborId, edge, "Relax", frontier(pq), Map.copyOf(bestMinutes)));
                 }
             }
         }
@@ -246,6 +285,11 @@ public final class RoutePlanner {
                 reversedEdges,
                 totalMinutes,
                 staleEntriesSkipped);
+    }
+
+    private static String frontier(PriorityQueue<DijkstraNode> queue) {
+        return "Priority queue " + queue.stream().sorted(queue.comparator())
+                .map(node -> node.stopId() + "=" + node.minutes()).toList();
     }
 
     private record DijkstraNode(String stopId, long minutes) {
